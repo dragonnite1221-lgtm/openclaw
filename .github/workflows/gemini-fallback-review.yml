@@ -10,6 +10,7 @@ on:
     types: [created]
 
 permissions:
+  contents: read
   pull-requests: write
   issues: write
 
@@ -20,10 +21,30 @@ jobs:
       github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
       (contains(github.event.comment.body, 'usage limit') ||
        contains(github.event.comment.body, 'reached your Codex'))
+    # Codex repeats its limit notice on every retry (often hourly on one PR);
+    # serialize per PR so the duplicate check below sees earlier requests.
+    concurrency:
+      group: gemini-fallback-${{ github.event.issue.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - name: Request Gemini review
         env:
           GH_TOKEN: ${{ secrets.GEMINI_TRIGGER_TOKEN || github.token }}
           PR_URL: ${{ github.event.issue.html_url }}
-        run: gh pr comment "$PR_URL" --body "/gemini review"
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # Ask once per head commit: skip if a `/gemini review` request was
+          # already posted after the current head commit.
+          head_sha=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
+          head_time=$(gh api "repos/$REPO/commits/$head_sha" --jq .commit.committer.date)
+          already=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+            --jq ".[] | select((.body | ltrimstr(\" \") | startswith(\"/gemini review\")) and .created_at >= \"$head_time\") | .id" \
+            | grep -c . || true)
+          if [ "$already" -gt 0 ]; then
+            echo "Gemini review already requested for $head_sha; skipping."
+            exit 0
+          fi
+          gh pr comment "$PR_URL" --body "/gemini review"
