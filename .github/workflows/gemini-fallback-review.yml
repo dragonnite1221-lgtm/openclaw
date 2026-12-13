@@ -36,15 +36,19 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          # Ask once per head commit: skip if a `/gemini review` request was
-          # already posted after the current head commit.
+          # Ask once per head commit. Each request is followed by a marker
+          # comment naming the head SHA it was made for; skip when the current
+          # head already has one. (Commit dates cannot tell which head an
+          # earlier request covered: a pushed commit may predate it.)
           head_sha=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
-          head_time=$(gh api "repos/$REPO/commits/$head_sha" --jq .commit.committer.date)
+          marker="<!-- gemini-fallback-requested-head: $head_sha -->"
           already=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
-            --jq ".[] | select((.body | ltrimstr(\" \") | startswith(\"/gemini review\")) and .created_at >= \"$head_time\") | .id" \
+            --jq ".[] | select((.user.login == \"github-actions[bot]\" or (.author_association | IN(\"OWNER\", \"MEMBER\", \"COLLABORATOR\"))) and (.body | contains(\"$marker\"))) | .id" \
             | grep -c . || true)
           if [ "$already" -gt 0 ]; then
             echo "Gemini review already requested for $head_sha; skipping."
             exit 0
           fi
           gh pr comment "$PR_URL" --body "/gemini review"
+          gh pr comment "$PR_URL" --body "Gemini fallback review requested for head \`$head_sha\`.
+          $marker"
